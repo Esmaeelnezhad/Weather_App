@@ -1,3 +1,4 @@
+import ipaddress
 import os
 import threading
 import tkinter as tk
@@ -7,21 +8,22 @@ from pathlib import Path
 
 import requests
 
+from animated_background import AnimatedWeatherCanvas
+
 
 API_BASE_URL = "https://dataservice.accuweather.com"
 LOCATION_SEARCH_URL = f"{API_BASE_URL}/locations/v1/cities/search"
+IP_LOCATION_URL = f"{API_BASE_URL}/locations/v1/cities/ipaddress"
 CURRENT_CONDITIONS_URL = f"{API_BASE_URL}/currentconditions/v1"
+PUBLIC_IP_URL = "https://api.ipify.org"
 ACCUWEATHER_URL = "https://www.accuweather.com"
-DEFAULT_BACKGROUND = "#87CEEB"
-WEATHER_COLOR_GROUPS = (
-    ((1, 2, 30, 33, 34), "#FFD700"),
-    ((3, 4, 6, 7, 8, 35, 36, 38), "#B0C4DE"),
-    ((5, 11, 37), "#D3D3D3"),
-    ((12, 13, 14, 18, 26, 39, 40), "#4682B4"),
-    ((15, 16, 17, 41, 42), "#4F5D75"),
-    ((19, 20, 21, 22, 23, 24, 25, 29, 31, 43, 44), "#F0F8FF"),
-    ((32,), "#778899"),
-)
+
+WINDOW_WIDTH = 430
+WINDOW_HEIGHT = 720
+CARD_BACKGROUND = "#16283E"
+TEXT_PRIMARY = "#FFFFFF"
+TEXT_SECONDARY = "#D6E7F5"
+ACCENT = "#31B7F4"
 
 
 def load_api_key():
@@ -36,9 +38,14 @@ def load_api_key():
         return ""
 
 
-def request_json(url, params, headers):
+def request_json(url, params=None, headers=None):
     try:
-        response = requests.get(url, params=params, headers=headers, timeout=10)
+        response = requests.get(
+            url,
+            params=params or {},
+            headers=headers or {},
+            timeout=10,
+        )
     except requests.RequestException as error:
         return None, f"Network error: {error}"
 
@@ -56,34 +63,34 @@ def request_json(url, params, headers):
     return data, None
 
 
-def fetch_weather(city, api_key=None):
-    api_key = api_key or load_api_key()
-    if not api_key or "YOUR_ACCUWEATHER_API_KEY" in api_key:
-        return {"error": "AccuWeather API key is not configured."}
-
-    headers = {
+def api_headers(api_key):
+    return {
         "Authorization": f"Bearer {api_key}",
         "Accept-Encoding": "gzip,deflate",
     }
-    locations, error = request_json(
-        LOCATION_SEARCH_URL,
-        params={"q": city, "language": "en-us"},
-        headers=headers,
-    )
-    if error:
-        return {"error": error}
-    if not isinstance(locations, list):
-        return {"error": "Invalid location response received."}
-    if not locations:
-        return {"error": "City not found."}
 
-    location = locations[0]
+
+def validate_api_key(api_key):
+    key = api_key or load_api_key()
+    if not key or "YOUR_ACCUWEATHER_API_KEY" in key:
+        return None, "AccuWeather API key is not configured."
+    return key, None
+
+
+def metric_value(measurement):
+    if not isinstance(measurement, dict):
+        return None
+    metric = measurement.get("Metric")
+    return metric.get("Value") if isinstance(metric, dict) else None
+
+
+def fetch_conditions_for_location(location, headers):
     if not isinstance(location, dict) or not location.get("Key"):
         return {"error": "Incomplete location data received."}
 
     conditions, error = request_json(
         f"{CURRENT_CONDITIONS_URL}/{location['Key']}",
-        params={"language": "en-us", "details": "false"},
+        params={"language": "en-us", "details": "true"},
         headers=headers,
     )
     if error:
@@ -96,13 +103,7 @@ def fetch_weather(city, api_key=None):
         return {"error": "Incomplete weather data received."}
 
     current = conditions[0]
-    temperature_data = current.get("Temperature") or {}
-    metric_data = (
-        temperature_data.get("Metric")
-        if isinstance(temperature_data, dict)
-        else None
-    )
-    temperature = metric_data.get("Value") if isinstance(metric_data, dict) else None
+    temperature = metric_value(current.get("Temperature"))
     weather_text = current.get("WeatherText")
     weather_icon = current.get("WeatherIcon")
     if (
@@ -112,102 +113,428 @@ def fetch_weather(city, api_key=None):
     ):
         return {"error": "Incomplete weather data received."}
 
-    location_name = location.get("LocalizedName") or city
+    location_name = location.get("LocalizedName") or "Current location"
     country = location.get("Country") or {}
     country_name = country.get("LocalizedName") if isinstance(country, dict) else ""
     display_name = ", ".join(part for part in (location_name, country_name) if part)
+
+    wind = current.get("Wind") or {}
+    wind_speed = (
+        metric_value(wind.get("Speed")) if isinstance(wind, dict) else None
+    )
 
     return {
         "city": display_name,
         "temp": temperature,
         "desc": weather_text,
         "icon": weather_icon,
+        "feels_like": metric_value(current.get("RealFeelTemperature")),
+        "humidity": current.get("RelativeHumidity"),
+        "wind_speed": wind_speed,
     }
 
 
-def background_color_for(icon_number):
-    for icon_numbers, color in WEATHER_COLOR_GROUPS:
-        if icon_number in icon_numbers:
-            return color
-    return DEFAULT_BACKGROUND
+def fetch_weather(city, api_key=None):
+    key, error = validate_api_key(api_key)
+    if error:
+        return {"error": error}
+
+    headers = api_headers(key)
+    locations, error = request_json(
+        LOCATION_SEARCH_URL,
+        params={"q": city, "language": "en-us"},
+        headers=headers,
+    )
+    if error:
+        return {"error": error}
+    if not isinstance(locations, list):
+        return {"error": "Invalid location response received."}
+    if not locations:
+        return {"error": "City not found."}
+
+    return fetch_conditions_for_location(locations[0], headers)
+
+
+def fetch_weather_by_location(api_key=None):
+    key, error = validate_api_key(api_key)
+    if error:
+        return {"error": error}
+
+    public_ip_data, error = request_json(
+        PUBLIC_IP_URL,
+        params={"format": "json"},
+    )
+    if error:
+        return {"error": f"Could not detect location: {error}"}
+
+    public_ip = public_ip_data.get("ip") if isinstance(public_ip_data, dict) else None
+    try:
+        ipaddress.ip_address(public_ip)
+    except (TypeError, ValueError):
+        return {"error": "Could not detect a valid public IP address."}
+
+    headers = api_headers(key)
+    location, error = request_json(
+        IP_LOCATION_URL,
+        params={"q": public_ip, "language": "en-us"},
+        headers=headers,
+    )
+    if error:
+        return {"error": f"Could not detect location: {error}"}
+
+    return fetch_conditions_for_location(location, headers)
+
+
+def add_shadowed_text(canvas, x, y, text, font, fill, anchor="center"):
+    shadow = canvas.create_text(
+        x + 1,
+        y + 2,
+        text=text,
+        font=font,
+        fill="#24425C",
+        anchor=anchor,
+        tags=("ui",),
+    )
+    foreground = canvas.create_text(
+        x,
+        y,
+        text=text,
+        font=font,
+        fill=fill,
+        anchor=anchor,
+        tags=("ui",),
+    )
+    return shadow, foreground
+
+
+def set_canvas_text(canvas, items, text, fill=None):
+    for item in items:
+        canvas.itemconfigure(item, text=text)
+    if fill is not None:
+        canvas.itemconfigure(items[1], fill=fill)
+
+
+def create_rounded_rectangle(canvas, x1, y1, x2, y2, radius, **options):
+    points = (
+        x1 + radius,
+        y1,
+        x2 - radius,
+        y1,
+        x2,
+        y1,
+        x2,
+        y1 + radius,
+        x2,
+        y2 - radius,
+        x2,
+        y2,
+        x2 - radius,
+        y2,
+        x1 + radius,
+        y2,
+        x1,
+        y2,
+        x1,
+        y2 - radius,
+        x1,
+        y1 + radius,
+        x1,
+        y1,
+    )
+    return canvas.create_polygon(points, smooth=True, **options)
 
 
 def main():
     root = tk.Tk()
-    root.title("Weather App")
-    root.geometry("400x300")
+    root.title("Weather")
+    screen_x = max(0, (root.winfo_screenwidth() - WINDOW_WIDTH) // 2)
+    screen_y = max(0, (root.winfo_screenheight() - WINDOW_HEIGHT) // 2)
+    root.geometry(f"{WINDOW_WIDTH}x{WINDOW_HEIGHT}+{screen_x}+{screen_y}")
     root.resizable(False, False)
+    root.attributes("-alpha", 1.0)
 
-    roman_font = tkFont.Font(family="Arial", size=12, slant=tkFont.ROMAN)
-    frame = tk.Frame(root, padx=10, pady=10)
-    frame.pack(fill="both", expand=True)
+    assets = Path(__file__).with_name("assets")
+    app_icon = tk.PhotoImage(file=assets / "app_icon.png")
+    root.iconphoto(True, app_icon)
 
-    lbl = tk.Label(frame, text="City Name:", font=roman_font)
-    lbl.pack(fill="x")
+    canvas = AnimatedWeatherCanvas(root, WINDOW_WIDTH, WINDOW_HEIGHT)
+    canvas.pack(fill="both", expand=True)
 
-    entry_city = tk.Entry(frame, font=roman_font)
-    entry_city.pack(fill="x", pady=6)
+    heading_font = tkFont.Font(family="Segoe UI Semibold", size=11)
+    city_font = tkFont.Font(family="Segoe UI Semibold", size=23)
+    temperature_font = tkFont.Font(family="Segoe UI Light", size=72)
+    condition_font = tkFont.Font(family="Segoe UI", size=17)
+    status_font = tkFont.Font(family="Segoe UI", size=10)
+    control_font = tkFont.Font(family="Segoe UI Semibold", size=10)
 
-    btn_get = tk.Button(frame, text="Get Weather", font=roman_font)
-    btn_get.pack(pady=6)
-
-    label_result = tk.Label(
-        frame, text="", justify="left", anchor="nw", font=roman_font
+    canvas.create_text(
+        24,
+        25,
+        text="WEATHER NOW",
+        font=heading_font,
+        fill=TEXT_SECONDARY,
+        anchor="nw",
+        tags=("ui",),
     )
-    label_result.pack(fill="both", expand=True)
+    canvas.create_text(
+        WINDOW_WIDTH - 24,
+        25,
+        text="LIVE",
+        font=heading_font,
+        fill="#A9F1C6",
+        anchor="ne",
+        tags=("ui",),
+    )
 
-    logo_path = Path(__file__).with_name("assets") / "accuweather.png"
-    accuweather_logo = tk.PhotoImage(file=logo_path)
+    search_card = tk.Frame(
+        canvas,
+        bg=CARD_BACKGROUND,
+        padx=12,
+        pady=11,
+        highlightthickness=1,
+        highlightbackground="#49647E",
+    )
+    entry_city = tk.Entry(
+        search_card,
+        width=23,
+        font=control_font,
+        bg="#243B53",
+        fg=TEXT_PRIMARY,
+        insertbackground=TEXT_PRIMARY,
+        selectbackground=ACCENT,
+        relief="flat",
+        bd=0,
+    )
+    entry_city.grid(row=0, column=0, ipady=8, padx=(0, 8))
+
+    search_button = tk.Button(
+        search_card,
+        text="Search",
+        font=control_font,
+        bg=ACCENT,
+        fg="#082238",
+        activebackground="#6AD3FF",
+        activeforeground="#082238",
+        relief="flat",
+        bd=0,
+        cursor="hand2",
+        padx=13,
+        pady=6,
+    )
+    search_button.grid(row=0, column=1, sticky="nsew")
+
+    location_button = tk.Button(
+        search_card,
+        text="◎  Use My Location",
+        font=control_font,
+        bg="#29445F",
+        fg=TEXT_PRIMARY,
+        activebackground="#375B7B",
+        activeforeground=TEXT_PRIMARY,
+        relief="flat",
+        bd=0,
+        cursor="hand2",
+        pady=7,
+    )
+    location_button.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+    canvas.create_window(
+        WINDOW_WIDTH / 2,
+        112,
+        window=search_card,
+        anchor="center",
+        tags=("ui",),
+    )
+
+    city_items = add_shadowed_text(
+        canvas,
+        WINDOW_WIDTH / 2,
+        245,
+        "Search for a city",
+        city_font,
+        TEXT_PRIMARY,
+    )
+    temperature_items = add_shadowed_text(
+        canvas,
+        WINDOW_WIDTH / 2,
+        345,
+        "--°",
+        temperature_font,
+        TEXT_PRIMARY,
+    )
+    condition_items = add_shadowed_text(
+        canvas,
+        WINDOW_WIDTH / 2,
+        425,
+        "Current conditions",
+        condition_font,
+        TEXT_PRIMARY,
+    )
+    status_items = add_shadowed_text(
+        canvas,
+        WINDOW_WIDTH / 2,
+        480,
+        "Enter a city or use your approximate location",
+        status_font,
+        TEXT_SECONDARY,
+    )
+
+    create_rounded_rectangle(
+        canvas,
+        38,
+        515,
+        WINDOW_WIDTH - 38,
+        602,
+        18,
+        fill=CARD_BACKGROUND,
+        outline="#53708B",
+        width=1,
+        tags=("ui",),
+    )
+    for x in (156, 274):
+        canvas.create_line(
+            x,
+            532,
+            x,
+            586,
+            fill="#49647E",
+            width=1,
+            tags=("ui",),
+        )
+
+    for label, x in (
+        ("FEELS LIKE", 97),
+        ("HUMIDITY", 215),
+        ("WIND", 333),
+    ):
+        canvas.create_text(
+            x,
+            540,
+            text=label,
+            font=status_font,
+            fill="#9FC2DB",
+            tags=("ui",),
+        )
+
+    feels_like_item = canvas.create_text(
+        97,
+        571,
+        text="--",
+        font=condition_font,
+        fill=TEXT_PRIMARY,
+        tags=("ui",),
+    )
+    humidity_item = canvas.create_text(
+        215,
+        571,
+        text="--",
+        font=condition_font,
+        fill=TEXT_PRIMARY,
+        tags=("ui",),
+    )
+    wind_item = canvas.create_text(
+        333,
+        571,
+        text="--",
+        font=condition_font,
+        fill=TEXT_PRIMARY,
+        tags=("ui",),
+    )
+
+    canvas.create_text(
+        WINDOW_WIDTH / 2,
+        625,
+        text="Location detection uses your public IP and may reflect a VPN.",
+        font=status_font,
+        fill="#D5E5F2",
+        width=350,
+        justify="center",
+        tags=("ui",),
+    )
+
+    accuweather_logo = tk.PhotoImage(file=assets / "accuweather.png")
     attribution = tk.Label(
-        frame,
+        canvas,
         image=accuweather_logo,
         bg="#2C2B27",
         cursor="hand2",
-        padx=8,
-        pady=4,
+        padx=9,
+        pady=6,
     )
-    attribution.pack(pady=(6, 0))
     attribution.bind(
         "<Button-1>", lambda _event: webbrowser.open_new(ACCUWEATHER_URL)
     )
+    canvas.create_window(
+        WINDOW_WIDTH / 2,
+        683,
+        window=attribution,
+        anchor="center",
+        tags=("ui",),
+    )
 
-    def set_background(color):
-        for widget in (root, frame, lbl, label_result):
-            widget.config(bg=color)
+    def set_loading(is_loading, message):
+        state = "disabled" if is_loading else "normal"
+        search_button.config(state=state)
+        location_button.config(state=state)
+        set_canvas_text(canvas, status_items, message, TEXT_SECONDARY)
 
     def update_ui(result):
-        btn_get.config(state="normal")
+        search_button.config(state="normal")
+        location_button.config(state="normal")
         if "error" in result:
-            label_result.config(text=f"Error: {result['error']}")
-        else:
-            set_background(background_color_for(result["icon"]))
-            label_result.config(
-                text=(
-                    f"City: {result['city']}\n"
-                    f"Temperature: {result['temp']:.1f} °C\n"
-                    f"Condition: {result['desc']}"
-                )
-            )
-
-    def on_click(_event=None):
-        city = entry_city.get().strip()
-        if not city:
-            label_result.config(text="Please enter a city name.")
+            set_canvas_text(canvas, status_items, f"Error: {result['error']}", "#FFD2D2")
             return
 
-        btn_get.config(state="disabled")
-        label_result.config(text="Fetching weather data...")
+        canvas.set_weather(result["icon"])
+        set_canvas_text(canvas, city_items, result["city"])
+        set_canvas_text(canvas, temperature_items, f"{result['temp']:.0f}°")
+        set_canvas_text(canvas, condition_items, result["desc"])
+        set_canvas_text(canvas, status_items, "Updated just now · AccuWeather")
+        feels_like = result.get("feels_like")
+        humidity = result.get("humidity")
+        wind_speed = result.get("wind_speed")
+        canvas.itemconfigure(
+            feels_like_item,
+            text=f"{feels_like:.0f}°" if isinstance(feels_like, (int, float)) else "--",
+        )
+        canvas.itemconfigure(
+            humidity_item,
+            text=f"{humidity:.0f}%" if isinstance(humidity, (int, float)) else "--",
+        )
+        canvas.itemconfigure(
+            wind_item,
+            text=(
+                f"{wind_speed:.0f} km/h"
+                if isinstance(wind_speed, (int, float))
+                else "--"
+            ),
+        )
+
+    def run_request(fetcher, loading_message):
+        set_loading(True, loading_message)
 
         def worker():
-            result = fetch_weather(city)
+            result = fetcher()
             root.after(0, update_ui, result)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    btn_get.config(command=on_click)
-    entry_city.bind("<Return>", on_click)
+    def search_city(_event=None):
+        city = entry_city.get().strip()
+        if not city:
+            set_canvas_text(canvas, status_items, "Please enter a city name.", "#FFD2D2")
+            return
+        run_request(lambda: fetch_weather(city), "Fetching weather data...")
+
+    def use_location():
+        run_request(
+            fetch_weather_by_location,
+            "Detecting approximate location...",
+        )
+
+    search_button.config(command=search_city)
+    location_button.config(command=use_location)
+    entry_city.bind("<Return>", search_city)
     entry_city.focus_set()
-    set_background(DEFAULT_BACKGROUND)
     root.mainloop()
 
 
