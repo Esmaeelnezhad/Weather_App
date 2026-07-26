@@ -20,6 +20,8 @@ ACCUWEATHER_URL = "https://www.accuweather.com"
 
 WINDOW_WIDTH = 430
 WINDOW_HEIGHT = 720
+MAX_CITY_LENGTH = 100
+MAX_API_KEY_LENGTH = 512
 CARD_BACKGROUND = "#16283E"
 TEXT_PRIMARY = "#FFFFFF"
 TEXT_SECONDARY = "#D6E7F5"
@@ -33,8 +35,9 @@ def load_api_key():
 
     key_path = Path(__file__).with_name("API_Key.txt")
     try:
-        return key_path.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
+        with key_path.open(encoding="utf-8") as key_file:
+            return key_file.read(MAX_API_KEY_LENGTH + 1).strip()
+    except (OSError, UnicodeError):
         return ""
 
 
@@ -46,8 +49,8 @@ def request_json(url, params=None, headers=None):
             headers=headers or {},
             timeout=10,
         )
-    except requests.RequestException as error:
-        return None, f"Network error: {error}"
+    except requests.RequestException:
+        return None, "Network request failed."
 
     try:
         data = response.json()
@@ -55,10 +58,17 @@ def request_json(url, params=None, headers=None):
         return None, f"Invalid response from server (HTTP {response.status_code})."
 
     if response.status_code != 200:
-        message = ""
-        if isinstance(data, dict):
-            message = data.get("Message") or data.get("message") or data.get("title")
-        return None, message or f"HTTP {response.status_code}"
+        messages = {
+            400: "The remote service rejected the request.",
+            401: "API authorization failed.",
+            403: "API access was denied.",
+            404: "Requested weather data was not found.",
+            429: "API request limit reached. Please try again later.",
+        }
+        return None, messages.get(
+            response.status_code,
+            f"Remote service returned HTTP {response.status_code}.",
+        )
 
     return data, None
 
@@ -71,10 +81,45 @@ def api_headers(api_key):
 
 
 def validate_api_key(api_key):
-    key = api_key or load_api_key()
-    if not key or "YOUR_ACCUWEATHER_API_KEY" in key:
+    key = load_api_key() if api_key is None else api_key
+    if not isinstance(key, str):
         return None, "AccuWeather API key is not configured."
+    key = key.strip()
+    if not key or "your_accuweather_api_key" in key.lower():
+        return None, "AccuWeather API key is not configured."
+    if (
+        len(key) > MAX_API_KEY_LENGTH
+        or not key.isascii()
+        or any(not 33 <= ord(character) <= 126 for character in key)
+    ):
+        return None, "AccuWeather API key is invalid."
     return key, None
+
+
+def validate_city(city):
+    if not isinstance(city, str):
+        return None, "Please enter a valid city name."
+
+    city = city.strip()
+    if not city:
+        return None, "Please enter a city name."
+    if len(city) > MAX_CITY_LENGTH:
+        return None, f"City name must be {MAX_CITY_LENGTH} characters or fewer."
+    if any(ord(character) < 32 or ord(character) == 127 for character in city):
+        return None, "City name contains invalid characters."
+    return city, None
+
+
+def valid_location_key(location_key):
+    return (
+        isinstance(location_key, str)
+        and 1 <= len(location_key) <= 64
+        and location_key.isascii()
+        and all(
+            character.isalnum() or character in "-_"
+            for character in location_key
+        )
+    )
 
 
 def metric_value(measurement):
@@ -85,11 +130,15 @@ def metric_value(measurement):
 
 
 def fetch_conditions_for_location(location, headers):
-    if not isinstance(location, dict) or not location.get("Key"):
+    if not isinstance(location, dict):
+        return {"error": "Incomplete location data received."}
+
+    location_key = location.get("Key")
+    if not valid_location_key(location_key):
         return {"error": "Incomplete location data received."}
 
     conditions, error = request_json(
-        f"{CURRENT_CONDITIONS_URL}/{location['Key']}",
+        f"{CURRENT_CONDITIONS_URL}/{location_key}",
         params={"language": "en-us", "details": "true"},
         headers=headers,
     )
@@ -135,6 +184,10 @@ def fetch_conditions_for_location(location, headers):
 
 
 def fetch_weather(city, api_key=None):
+    city, error = validate_city(city)
+    if error:
+        return {"error": error}
+
     key, error = validate_api_key(api_key)
     if error:
         return {"error": error}
@@ -169,7 +222,7 @@ def fetch_weather_by_location(api_key=None):
 
     public_ip = public_ip_data.get("ip") if isinstance(public_ip_data, dict) else None
     try:
-        ipaddress.ip_address(public_ip)
+        public_ip = str(ipaddress.ip_address(public_ip))
     except (TypeError, ValueError):
         return {"error": "Could not detect a valid public IP address."}
 

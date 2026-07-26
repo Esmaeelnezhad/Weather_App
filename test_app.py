@@ -85,12 +85,55 @@ class WeatherAppTests(unittest.TestCase):
     @patch("App.requests.get")
     def test_fetch_weather_api_error(self, mock_get):
         response = Mock(status_code=401)
-        response.json.return_value = {"Message": "API authorization failed"}
+        response.json.return_value = {
+            "Message": "API authorization failed; internal details follow"
+        }
         mock_get.return_value = response
 
         result = App.fetch_weather("Unknown", api_key="test-key")
 
-        self.assertEqual(result, {"error": "API authorization failed"})
+        self.assertEqual(result, {"error": "API authorization failed."})
+
+    @patch("App.requests.get")
+    def test_network_error_does_not_expose_transport_details(self, mock_get):
+        mock_get.side_effect = App.requests.RequestException(
+            "proxy password and internal host details"
+        )
+
+        result = App.fetch_weather("Tehran", api_key="test-key")
+
+        self.assertEqual(result, {"error": "Network request failed."})
+        self.assertNotIn("proxy", result["error"])
+
+    @patch("App.requests.get")
+    def test_fetch_weather_rejects_unsafe_city_without_request(self, mock_get):
+        result = App.fetch_weather("Teh\rran", api_key="test-key")
+
+        self.assertEqual(
+            result,
+            {"error": "City name contains invalid characters."},
+        )
+        mock_get.assert_not_called()
+
+    @patch("App.requests.get")
+    def test_fetch_weather_rejects_long_city_without_request(self, mock_get):
+        result = App.fetch_weather("a" * 101, api_key="test-key")
+
+        self.assertEqual(
+            result,
+            {"error": "City name must be 100 characters or fewer."},
+        )
+        mock_get.assert_not_called()
+
+    @patch("App.requests.get")
+    def test_fetch_weather_rejects_unsafe_api_key_without_request(self, mock_get):
+        result = App.fetch_weather("Tehran", api_key="key\r\ninjected-header")
+
+        self.assertEqual(
+            result,
+            {"error": "AccuWeather API key is invalid."},
+        )
+        mock_get.assert_not_called()
 
     @patch("App.requests.get")
     def test_fetch_weather_city_not_found(self, mock_get):
@@ -116,6 +159,22 @@ class WeatherAppTests(unittest.TestCase):
         result = App.fetch_weather("Tehran", api_key="test-key")
 
         self.assertEqual(result, {"error": "Incomplete weather data received."})
+
+    @patch("App.requests.get")
+    def test_fetch_weather_rejects_unsafe_location_key(self, mock_get):
+        location_response = Mock(status_code=200)
+        location_response.json.return_value = [
+            {
+                "Key": "../unexpected-path",
+                "LocalizedName": "Tehran",
+            }
+        ]
+        mock_get.return_value = location_response
+
+        result = App.fetch_weather("Tehran", api_key="test-key")
+
+        self.assertEqual(result, {"error": "Incomplete location data received."})
+        mock_get.assert_called_once()
 
     @patch("App.requests.get")
     def test_fetch_weather_by_location_success(self, mock_get):
