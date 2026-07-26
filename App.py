@@ -2,33 +2,30 @@ import os
 import threading
 import tkinter as tk
 import tkinter.font as tkFont
+import webbrowser
 from pathlib import Path
 
 import requests
 
 
-API_URL = "https://api.openweathermap.org/data/2.5/weather"
+API_BASE_URL = "https://dataservice.accuweather.com"
+LOCATION_SEARCH_URL = f"{API_BASE_URL}/locations/v1/cities/search"
+CURRENT_CONDITIONS_URL = f"{API_BASE_URL}/currentconditions/v1"
+ACCUWEATHER_URL = "https://www.accuweather.com"
 DEFAULT_BACKGROUND = "#87CEEB"
-WEATHER_COLORS = {
-    "clear": "#FFD700",
-    "clouds": "#B0C4DE",
-    "rain": "#4682B4",
-    "drizzle": "#4682B4",
-    "thunderstorm": "#4F5D75",
-    "snow": "#F0F8FF",
-    "mist": "#D3D3D3",
-    "fog": "#D3D3D3",
-    "haze": "#D3D3D3",
-    "smoke": "#D3D3D3",
-    "dust": "#D2B48C",
-    "sand": "#D2B48C",
-    "squall": "#778899",
-    "tornado": "#708090",
-}
+WEATHER_COLOR_GROUPS = (
+    ((1, 2, 30, 33, 34), "#FFD700"),
+    ((3, 4, 6, 7, 8, 35, 36, 38), "#B0C4DE"),
+    ((5, 11, 37), "#D3D3D3"),
+    ((12, 13, 14, 18, 26, 39, 40), "#4682B4"),
+    ((15, 16, 17, 41, 42), "#4F5D75"),
+    ((19, 20, 21, 22, 23, 24, 25, 29, 31, 43, 44), "#F0F8FF"),
+    ((32,), "#778899"),
+)
 
 
 def load_api_key():
-    env_key = os.getenv("OPENWEATHER_API_KEY", "").strip()
+    env_key = os.getenv("ACCUWEATHER_API_KEY", "").strip()
     if env_key:
         return env_key
 
@@ -39,56 +36,106 @@ def load_api_key():
         return ""
 
 
-def fetch_weather(city, api_key=None):
-    api_key = api_key or load_api_key()
-    if not api_key or "YOUR_OPENWEATHER_API_KEY" in api_key:
-        return {"error": "OpenWeather API key is not configured."}
-
-    params = {"q": city, "appid": api_key, "units": "metric", "lang": "en"}
+def request_json(url, params, headers):
     try:
-        response = requests.get(API_URL, params=params, timeout=10)
+        response = requests.get(url, params=params, headers=headers, timeout=10)
     except requests.RequestException as error:
-        return {"error": f"Network error: {error}"}
+        return None, f"Network error: {error}"
 
     try:
         data = response.json()
-    except requests.exceptions.JSONDecodeError:
-        return {"error": f"Invalid response from server (HTTP {response.status_code})."}
-
-    if not isinstance(data, dict):
-        return {"error": "Invalid response from server."}
+    except ValueError:
+        return None, f"Invalid response from server (HTTP {response.status_code})."
 
     if response.status_code != 200:
-        return {"error": data.get("message") or f"HTTP {response.status_code}"}
+        message = ""
+        if isinstance(data, dict):
+            message = data.get("Message") or data.get("message") or data.get("title")
+        return None, message or f"HTTP {response.status_code}"
 
-    main_data = data.get("main") or {}
-    weather_items = data.get("weather") or []
+    return data, None
+
+
+def fetch_weather(city, api_key=None):
+    api_key = api_key or load_api_key()
+    if not api_key or "YOUR_ACCUWEATHER_API_KEY" in api_key:
+        return {"error": "AccuWeather API key is not configured."}
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Accept-Encoding": "gzip,deflate",
+    }
+    locations, error = request_json(
+        LOCATION_SEARCH_URL,
+        params={"q": city, "language": "en-us"},
+        headers=headers,
+    )
+    if error:
+        return {"error": error}
+    if not isinstance(locations, list):
+        return {"error": "Invalid location response received."}
+    if not locations:
+        return {"error": "City not found."}
+
+    location = locations[0]
+    if not isinstance(location, dict) or not location.get("Key"):
+        return {"error": "Incomplete location data received."}
+
+    conditions, error = request_json(
+        f"{CURRENT_CONDITIONS_URL}/{location['Key']}",
+        params={"language": "en-us", "details": "false"},
+        headers=headers,
+    )
+    if error:
+        return {"error": error}
     if (
-        not isinstance(main_data, dict)
-        or not isinstance(weather_items, list)
-        or not weather_items
-        or not isinstance(weather_items[0], dict)
-        or "temp" not in main_data
+        not isinstance(conditions, list)
+        or not conditions
+        or not isinstance(conditions[0], dict)
     ):
         return {"error": "Incomplete weather data received."}
 
-    weather = weather_items[0]
+    current = conditions[0]
+    temperature_data = current.get("Temperature") or {}
+    metric_data = (
+        temperature_data.get("Metric")
+        if isinstance(temperature_data, dict)
+        else None
+    )
+    temperature = metric_data.get("Value") if isinstance(metric_data, dict) else None
+    weather_text = current.get("WeatherText")
+    weather_icon = current.get("WeatherIcon")
+    if (
+        not isinstance(temperature, (int, float))
+        or not isinstance(weather_text, str)
+        or not isinstance(weather_icon, int)
+    ):
+        return {"error": "Incomplete weather data received."}
+
+    location_name = location.get("LocalizedName") or city
+    country = location.get("Country") or {}
+    country_name = country.get("LocalizedName") if isinstance(country, dict) else ""
+    display_name = ", ".join(part for part in (location_name, country_name) if part)
+
     return {
-        "city": data.get("name", city),
-        "temp": main_data["temp"],
-        "desc": weather.get("description", ""),
-        "condition": weather.get("main", ""),
+        "city": display_name,
+        "temp": temperature,
+        "desc": weather_text,
+        "icon": weather_icon,
     }
 
 
-def background_color_for(condition):
-    return WEATHER_COLORS.get(condition.casefold(), DEFAULT_BACKGROUND)
+def background_color_for(icon_number):
+    for icon_numbers, color in WEATHER_COLOR_GROUPS:
+        if icon_number in icon_numbers:
+            return color
+    return DEFAULT_BACKGROUND
 
 
 def main():
     root = tk.Tk()
     root.title("Weather App")
-    root.geometry("400x250")
+    root.geometry("400x300")
     root.resizable(False, False)
 
     roman_font = tkFont.Font(family="Arial", size=12, slant=tkFont.ROMAN)
@@ -109,6 +156,21 @@ def main():
     )
     label_result.pack(fill="both", expand=True)
 
+    logo_path = Path(__file__).with_name("assets") / "accuweather.png"
+    accuweather_logo = tk.PhotoImage(file=logo_path)
+    attribution = tk.Label(
+        frame,
+        image=accuweather_logo,
+        bg="#2C2B27",
+        cursor="hand2",
+        padx=8,
+        pady=4,
+    )
+    attribution.pack(pady=(6, 0))
+    attribution.bind(
+        "<Button-1>", lambda _event: webbrowser.open_new(ACCUWEATHER_URL)
+    )
+
     def set_background(color):
         for widget in (root, frame, lbl, label_result):
             widget.config(bg=color)
@@ -118,7 +180,7 @@ def main():
         if "error" in result:
             label_result.config(text=f"Error: {result['error']}")
         else:
-            set_background(background_color_for(result["condition"]))
+            set_background(background_color_for(result["icon"]))
             label_result.config(
                 text=(
                     f"City: {result['city']}\n"
