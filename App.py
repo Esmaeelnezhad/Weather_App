@@ -263,6 +263,7 @@ def main():
     heading_font = tkFont.Font(family="Segoe UI Semibold", size=11)
     city_font = tkFont.Font(family="Segoe UI Semibold", size=23)
     temperature_font = tkFont.Font(family="Segoe UI Light", size=72)
+    degree_font = tkFont.Font(family="Segoe UI Light", size=30)
     condition_font = tkFont.Font(family="Segoe UI", size=17)
     status_font = tkFont.Font(family="Segoe UI", size=10)
     control_font = tkFont.Font(family="Segoe UI Semibold", size=10)
@@ -286,17 +287,21 @@ def main():
         tags=("ui",),
     )
 
-    search_card = tk.Frame(
+    create_rounded_rectangle(
         canvas,
-        bg=CARD_BACKGROUND,
-        padx=12,
-        pady=11,
-        highlightthickness=1,
-        highlightbackground="#49647E",
+        50,
+        72,
+        WINDOW_WIDTH - 50,
+        202,
+        18,
+        fill="#112A42",
+        outline="#86A9C3",
+        width=1,
+        stipple="gray50",
+        tags=("ui",),
     )
     entry_city = tk.Entry(
-        search_card,
-        width=23,
+        canvas,
         font=control_font,
         bg="#243B53",
         fg=TEXT_PRIMARY,
@@ -304,11 +309,13 @@ def main():
         selectbackground=ACCENT,
         relief="flat",
         bd=0,
+        highlightthickness=1,
+        highlightbackground="#54748F",
+        highlightcolor=ACCENT,
     )
-    entry_city.grid(row=0, column=0, ipady=8, padx=(0, 8))
 
     search_button = tk.Button(
-        search_card,
+        canvas,
         text="Search",
         font=control_font,
         bg=ACCENT,
@@ -321,10 +328,9 @@ def main():
         padx=13,
         pady=6,
     )
-    search_button.grid(row=0, column=1, sticky="nsew")
 
     location_button = tk.Button(
-        search_card,
+        canvas,
         text="◎  Use My Location",
         font=control_font,
         bg="#29445F",
@@ -336,11 +342,31 @@ def main():
         cursor="hand2",
         pady=7,
     )
-    location_button.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+
+    canvas.create_window(
+        166,
+        113,
+        window=entry_city,
+        width=210,
+        height=42,
+        anchor="center",
+        tags=("ui",),
+    )
+    canvas.create_window(
+        333,
+        113,
+        window=search_button,
+        width=82,
+        height=42,
+        anchor="center",
+        tags=("ui",),
+    )
     canvas.create_window(
         WINDOW_WIDTH / 2,
-        112,
-        window=search_card,
+        169,
+        window=location_button,
+        width=310,
+        height=42,
         anchor="center",
         tags=("ui",),
     )
@@ -357,9 +383,18 @@ def main():
         canvas,
         WINDOW_WIDTH / 2,
         345,
-        "--°",
+        "--",
         temperature_font,
         TEXT_PRIMARY,
+    )
+    degree_items = add_shadowed_text(
+        canvas,
+        285,
+        300,
+        "°",
+        degree_font,
+        TEXT_PRIMARY,
+        anchor="nw",
     )
     condition_items = add_shadowed_text(
         canvas,
@@ -471,6 +506,15 @@ def main():
         tags=("ui",),
     )
 
+    def set_temperature(text):
+        set_canvas_text(canvas, temperature_items, text)
+        bounds = canvas.bbox(temperature_items[1])
+        if bounds:
+            degree_x = bounds[2] + 5
+            degree_y = bounds[1] + 5
+            canvas.coords(degree_items[0], degree_x + 1, degree_y + 2)
+            canvas.coords(degree_items[1], degree_x, degree_y)
+
     def set_loading(is_loading, message):
         state = "disabled" if is_loading else "normal"
         search_button.config(state=state)
@@ -486,7 +530,7 @@ def main():
 
         canvas.set_weather(result["icon"])
         set_canvas_text(canvas, city_items, result["city"])
-        set_canvas_text(canvas, temperature_items, f"{result['temp']:.0f}°")
+        set_temperature(f"{result['temp']:.0f}")
         set_canvas_text(canvas, condition_items, result["desc"])
         set_canvas_text(canvas, status_items, "Updated just now · AccuWeather")
         feels_like = result.get("feels_like")
@@ -534,6 +578,7 @@ def main():
     search_button.config(command=search_city)
     location_button.config(command=use_location)
     entry_city.bind("<Return>", search_city)
+    set_temperature("--")
     entry_city.focus_set()
     root.mainloop()
 

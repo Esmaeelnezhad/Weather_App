@@ -145,7 +145,7 @@ class AnimatedWeatherCanvas(tk.Canvas):
             )
 
     def _draw_sun(self):
-        x, y = 330, 145
+        x, y = 350, 235
         self._sun_halo = self.create_oval(
             x - 64,
             y - 64,
@@ -169,19 +169,19 @@ class AnimatedWeatherCanvas(tk.Canvas):
 
     def _draw_moon(self, sky_color):
         self.create_oval(
-            288,
-            82,
-            374,
-            168,
+            307,
+            187,
+            393,
+            273,
             fill="#FFF1B8",
             outline="",
             tags=("weather_fx",),
         )
         self.create_oval(
-            316,
-            65,
-            391,
-            145,
+            335,
+            170,
+            410,
+            250,
             fill=sky_color,
             outline="",
             tags=("weather_fx",),
@@ -329,10 +329,10 @@ class AnimatedWeatherCanvas(tk.Canvas):
             pulse = 64 + math.sin(self._frame * 0.08) * 5
             self.coords(
                 self._sun_halo,
-                330 - pulse,
-                145 - pulse,
-                330 + pulse,
-                145 + pulse,
+                350 - pulse,
+                235 - pulse,
+                350 + pulse,
+                235 + pulse,
             )
 
         if self._stars and self._frame % 8 == 0:
