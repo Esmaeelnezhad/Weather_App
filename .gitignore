@@ -1,9 +1,0 @@
-API_Key*.txt
-!API_Key.example.txt
-.env
-.env.*
-!.env.example
-__pycache__/
-*.py[cod]
-.venv/
-venv/
